@@ -3,8 +3,12 @@ import math
 import random
 import sys
 import threading
+import warnings
 import numpy as np
 import soundcard as sc
+
+# Chwilowe przerwy w nagraniu (program na moment nie nadążył odebrać dźwięku) są niegroźne — bez spamu w konsoli
+warnings.filterwarnings("ignore", message="data discontinuity in recording")
 
 # --- KONFIGURACJA ---
 WIDTH, HEIGHT = 1280, 720
