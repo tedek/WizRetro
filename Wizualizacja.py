@@ -27,6 +27,17 @@ GRID_Z_MIN = 2
 GRID_Z_MAX = 32
 SCROLL_SPEED = 4.2
 NUM_DUST = 65
+DUST_COLOR = (170, 220, 255)
+DUST_MAX_BRIGHTNESS = 0.32   # jasność najbliższych pyłków (0-1) — mniejsza = subtelniej
+DUST_SIZE = 0.16             # średnica rozmytej plamki względem skali perspektywy
+DUST_LEVELS = 8              # ile wariantów jasności przygotować (mgła z odległością)
+
+# Sterowanie na żywo: strzałki GÓRA/DÓŁ = czułość audio, LEWO/PRAWO = siła efektu, 0 = reset
+SENSITIVITY_DEFAULT = 1.0
+SENSITIVITY_RANGE = (0.2, 3.0)
+INTENSITY_DEFAULT = 1.0
+INTENSITY_RANGE = (0.0, 2.0)
+ADJUST_STEP = 0.1
 
 # Paleta atmosferyczna
 SKY_TOP_COLOR = (3, 5, 14)
@@ -39,6 +50,7 @@ class AudioAnalyzer:
     """Przechwytuje dźwięk systemowy (loopback) i liczy dynamiczną obwiednię w 3 pasmach FFT."""
     def __init__(self):
         self.levels = [0.0, 0.0, 0.0]
+        self.sensitivity = SENSITIVITY_DEFAULT  # wzmocnienie sygnału przed progiem
         self.running = True
         self.active = False
         self._thread = threading.Thread(target=self._loop, daemon=True)
@@ -84,7 +96,7 @@ class AudioAnalyzer:
 
                     # Normalizacja do lokalnego szczytu + ekspander dynamiki
                     if peaks[idx] > 1e-4:
-                        norm = energy / peaks[idx]
+                        norm = energy / peaks[idx] * self.sensitivity
                         val = max(0.0, min(1.0, (norm - 0.15) / 0.85)) ** 1.65
                     else:
                         val = 0.0
@@ -315,9 +327,12 @@ def blit_additive_scaled(target, sprite, center_pos, w, h):
     target.blit(scaled, (center_pos[0] - w // 2, center_pos[1] - h // 2), special_flags=pygame.BLEND_RGB_ADD)
 
 
-def draw_hud(surface, orbs, pulses):
+def draw_hud(surface, orbs, pulses, font=None, sensitivity=1.0, intensity=1.0):
     bar_w, bar_max_h = 12, 64
     start_x, base_y = 20, HEIGHT - 20
+    if font:
+        text = f"Czułość {sensitivity:.1f}  (↑/↓)    Siła {intensity:.1f}  (←/→)    0 = reset"
+        surface.blit(font.render(text, True, (120, 160, 200)), (start_x + 3 * (bar_w + 7) + 10, base_y - 16))
     for idx, orb in enumerate(orbs):
         x = start_x + idx * (bar_w + 7)
         h = max(2, int(pulses[idx] * bar_max_h))
@@ -349,10 +364,18 @@ def main():
         Orb(4.2, 3.3, 0.72, (90, 255, 130), 2),   # GÓRA - neonowa zieleń
     ]
     dust = [DustMote() for _ in range(NUM_DUST)]
+    # Miękkie, rozmyte plamki pyłu (bez twardego rdzenia), w kilku poziomach jasności dla mgły
+    dust_sprites = [
+        make_glow_sprite(48, scale_color(DUST_COLOR, DUST_MAX_BRIGHTNESS * (i + 1) / DUST_LEVELS),
+                         core_strength=0.0, halo_power=1.6)
+        for i in range(DUST_LEVELS)
+    ]
 
     t = 0.0
     scroll_z = 0.0
     pulses = [0.0, 0.0, 0.0]
+    intensity = INTENSITY_DEFAULT
+    hud_font = pygame.font.SysFont("consolas,dejavusansmono,monospace", 15)
     show_hud = True
     running = True
 
@@ -366,7 +389,9 @@ def main():
                 if audio.levels[idx] > pulses[idx]:
                     pulses[idx] = audio.levels[idx]
 
-            bass_pulse = pulses[0]
+            # Siła efektu skaluje to, co widać; HUD pokazuje surowy poziom audio
+            eff = [v * intensity for v in pulses]
+            bass_pulse = eff[0]
             current_speed = SCROLL_SPEED + bass_pulse * 5.0
             scroll_z += dt * current_speed
             z_offset = scroll_z % 1.0
@@ -391,10 +416,21 @@ def main():
                         pulses[1] = 1.0
                     elif event.key == pygame.K_3:
                         pulses[2] = 1.0
+                    elif event.key in (pygame.K_UP, pygame.K_DOWN):
+                        step = ADJUST_STEP if event.key == pygame.K_UP else -ADJUST_STEP
+                        lo, hi = SENSITIVITY_RANGE
+                        audio.sensitivity = round(min(hi, max(lo, audio.sensitivity + step)), 2)
+                    elif event.key in (pygame.K_RIGHT, pygame.K_LEFT):
+                        step = ADJUST_STEP if event.key == pygame.K_RIGHT else -ADJUST_STEP
+                        lo, hi = INTENSITY_RANGE
+                        intensity = round(min(hi, max(lo, intensity + step)), 2)
+                    elif event.key in (pygame.K_0, pygame.K_KP0):
+                        audio.sensitivity = SENSITIVITY_DEFAULT
+                        intensity = INTENSITY_DEFAULT
 
             camera.update(t)
             for orb in orbs:
-                orb.update(t, pulses[orb.band_idx])
+                orb.update(t, eff[orb.band_idx])
             for mote in dust:
                 mote.update(dt, current_speed)
 
@@ -453,7 +489,7 @@ def main():
 
             # --- KROK 3: Odbicia sfer pod podłogą i plamy światła na tafli (BLEND_RGB_ADD) ---
             for orb in sorted(orbs, key=lambda o: o.z, reverse=True):
-                lvl = pulses[orb.band_idx]
+                lvl = eff[orb.band_idx]
 
                 # Plama światła na podłodze bezpośrednio pod sferą
                 floor_proj = camera.project(orb.x, 0, orb.z)
@@ -476,7 +512,7 @@ def main():
             pairs = [(0, 1), (1, 2), (2, 0)]
             for i, j in pairs:
                 o1, o2 = orbs[i], orbs[j]
-                e1, e2 = pulses[o1.band_idx], pulses[o2.band_idx]
+                e1, e2 = eff[o1.band_idx], eff[o2.band_idx]
                 arc_energy = max(e1, e2)
 
                 mixed_col = blend_colors(o1.base_color, o2.base_color, e1 + 0.15, e2 + 0.15)
@@ -527,21 +563,21 @@ def main():
                 if proj:
                     mx, my, mscale = proj
                     fog = max(0.0, 1.0 - (mote.z - GRID_Z_MIN) / (GRID_Z_MAX - GRID_Z_MIN))
-                    col = scale_color((170, 220, 255), 0.15 + fog * 0.65)
-                    r = max(1, int(mscale * 0.035))
-                    pygame.draw.circle(screen, col, (mx, my), r)
+                    level = min(DUST_LEVELS - 1, int((0.1 + fog * 0.9) * DUST_LEVELS))
+                    d = mscale * DUST_SIZE
+                    blit_additive_scaled(screen, dust_sprites[level], (mx, my), d, d)
 
             # --- KROK 6: Sfery (gładki radialny glow Gaussa + BLEND_RGB_ADD) ---
             for orb in sorted(orbs, key=lambda o: o.z, reverse=True):
                 proj = camera.project(orb.x, orb.y, orb.z)
                 if proj:
                     sx, sy, scale = proj
-                    lvl = pulses[orb.band_idx]
+                    lvl = eff[orb.band_idx]
                     size = scale * (2.2 + lvl * 1.35)
                     blit_additive_scaled(screen, orb.sprite_orb, (sx, sy), size, size)
 
             if show_hud:
-                draw_hud(screen, orbs, pulses)
+                draw_hud(screen, orbs, pulses, hud_font, audio.sensitivity, intensity)
 
             pygame.display.flip()
     finally:
