@@ -1,6 +1,7 @@
 import pygame
 import math
 import random
+import sys
 import threading
 import numpy as np
 import soundcard as sc
@@ -46,6 +47,16 @@ ARC_BRANCH_CHANCE = 0.35     # szansa na krótką odnogę od łuku
 BLOOM_STRENGTH = 0.30        # bazowa jasność rozmytej poświaty wokół piorunów
 BLOOM_FLASH_BOOST = 0.45     # dodatkowa poświata w chwili błysku
 BLOOM_SIZE = 0.9             # średnica poświaty względem skali perspektywy (rośnie z energią i błyskiem)
+
+# Tryb lekki dla słabszych komputerów: python Wizualizacja.py --lekki
+# Mniejsza rozdzielczość renderowania (okno i tak skaluje się do ekranu), 30 FPS, mniej pyłków.
+LIGHT_MODE = "--lekki" in sys.argv
+if LIGHT_MODE:
+    WIDTH, HEIGHT = 960, 540
+    FPS = 30
+    NUM_DUST = 40
+FOV = FOV * WIDTH / 1280     # perspektywa niezależna od rozdzielczości
+FRAME_SCALE = 60 / FPS       # efekty liczone „na klatkę” wyglądają tak samo przy innym FPS
 
 # Paleta atmosferyczna
 SKY_TOP_COLOR = (3, 5, 14)
@@ -128,6 +139,13 @@ class Camera:
         self.yaw = 0.0
         self.pitch = 0.0
         self.roll = 0.0
+        self._trig()
+
+    def _trig(self):
+        # Sinusy/cosinusy kątów liczone raz na klatkę, nie przy każdym rzutowanym punkcie
+        self.cy, self.sy = math.cos(self.yaw), math.sin(self.yaw)
+        self.cp, self.sp = math.cos(self.pitch), math.sin(self.pitch)
+        self.cr, self.sr = math.cos(self.roll), math.sin(self.roll)
 
     def update(self, t):
         self.x = math.sin(t * 0.35) * 2.8
@@ -135,24 +153,25 @@ class Camera:
         self.yaw = math.sin(t * 0.27) * 0.10
         self.pitch = -0.11 + math.sin(t * 0.23) * 0.04
         self.roll = math.sin(t * 0.31) * 0.10
+        self._trig()
 
     def project(self, x, y, z):
         rx = x - self.x
         ry = y - self.y
         rz = z - self.z
 
-        cy, sy = math.cos(self.yaw), math.sin(self.yaw)
+        cy, sy = self.cy, self.sy
         x1 = rx * cy - rz * sy
         z1 = rx * sy + rz * cy
 
-        cp, sp = math.cos(self.pitch), math.sin(self.pitch)
+        cp, sp = self.cp, self.sp
         y2 = ry * cp - z1 * sp
         z2 = ry * sp + z1 * cp
 
         if z2 <= 0.5:
             return None
 
-        cr, sr = math.cos(self.roll), math.sin(self.roll)
+        cr, sr = self.cr, self.sr
         x3 = x1 * cr - y2 * sr
         y3 = x1 * sr + y2 * cr
 
@@ -384,10 +403,18 @@ class HaloPainter:
             target.blit(spr, (int(x) - d // 2, int(y) - d // 2), special_flags=pygame.BLEND_RGB_ADD)
 
 
+_scaled_cache = {}
+
+
 def blit_additive_scaled(target, sprite, center_pos, w, h):
-    """Skaluje miękki sprite i nakłada go addytywnie w punkcie center_pos."""
-    w, h = max(4, int(w)), max(4, int(h))
-    scaled = pygame.transform.smoothscale(sprite, (w, h))
+    """Skaluje miękki sprite i nakłada go addytywnie w punkcie center_pos (przeskalowane wersje w cache)."""
+    w, h = max(4, int(w) // 2 * 2), max(4, int(h) // 2 * 2)
+    key = (id(sprite), w, h)
+    scaled = _scaled_cache.get(key)
+    if scaled is None:
+        if len(_scaled_cache) > 3000:
+            _scaled_cache.clear()
+        scaled = _scaled_cache[key] = pygame.transform.smoothscale(sprite, (w, h))
     target.blit(scaled, (center_pos[0] - w // 2, center_pos[1] - h // 2), special_flags=pygame.BLEND_RGB_ADD)
 
 
@@ -418,7 +445,7 @@ def main():
     trail_surface = pygame.Surface((WIDTH, HEIGHT)).convert()
     trail_surface.fill((0, 0, 0))
     decay_surface = pygame.Surface((WIDTH, HEIGHT)).convert()
-    decay_surface.fill((14, 15, 18))  # Prędkość zanikania śladu (wyższa = krótszy powidok)
+    decay_surface.fill(tuple(min(255, round(c * FRAME_SCALE)) for c in (14, 15, 18)))  # Prędkość zanikania śladu (wyższa = krótszy powidok)
 
     audio = AudioAnalyzer()
     camera = Camera()
@@ -577,7 +604,7 @@ def main():
             trail_surface.blit(decay_surface, (0, 0), special_flags=pygame.BLEND_RGB_SUB)
 
             flash = max(0.0, flash - dt * 9.0)
-            if random.random() < ARC_FLASH_CHANCE * (0.3 + max(eff) * 1.7) * min(1.0, intensity):
+            if random.random() < ARC_FLASH_CHANCE * FRAME_SCALE * (0.3 + max(eff) * 1.7) * min(1.0, intensity):
                 flash = random.uniform(0.6, 1.0)
 
             halo_strokes.clear()
