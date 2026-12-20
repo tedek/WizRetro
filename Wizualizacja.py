@@ -39,6 +39,14 @@ INTENSITY_DEFAULT = 1.0
 INTENSITY_RANGE = (0.0, 2.0)
 ADJUST_STEP = 0.1
 
+# Charakter wyładowań: migotanie, błyski, poświata (bloom) i rozgałęzienia
+ARC_FLICKER = (0.55, 1.0)    # losowa jasność łuku w każdej klatce (min, max)
+ARC_FLASH_CHANCE = 0.03      # szansa na błysk na klatkę (rośnie z energią dźwięku)
+ARC_BRANCH_CHANCE = 0.35     # szansa na krótką odnogę od łuku
+BLOOM_STRENGTH = 0.30        # bazowa jasność rozmytej poświaty wokół piorunów
+BLOOM_FLASH_BOOST = 0.45     # dodatkowa poświata w chwili błysku
+BLOOM_SIZE = 0.9             # średnica poświaty względem skali perspektywy (rośnie z energią i błyskiem)
+
 # Paleta atmosferyczna
 SKY_TOP_COLOR = (3, 5, 14)
 HORIZON_COLOR = (16, 32, 58)
@@ -299,8 +307,10 @@ def generate_grid_path(start_node, end_node, min_x, max_x):
     return path
 
 
-def draw_jagged_line_3d(surface, camera, p1, p2, glow_col, core_col, thickness=2, segments=4, jitter=0.18):
+def draw_jagged_line_3d(surface, camera, p1, p2, glow_col, core_col, thickness=2, segments=4, jitter=0.18, branches=True):
+    """Rysuje poszarpany łuk; zwraca rzutowane punkty [(x, y, skala)] (np. pod poświatę)."""
     points_2d = []
+    projected = []
     for i in range(segments + 1):
         frac = i / segments
         x = p1[0] + (p2[0] - p1[0]) * frac
@@ -313,11 +323,65 @@ def draw_jagged_line_3d(surface, camera, p1, p2, glow_col, core_col, thickness=2
         proj = camera.project(x, y, z)
         if proj:
             points_2d.append((proj[0], proj[1]))
+            projected.append(proj)
 
     if len(points_2d) >= 2:
         if thickness > 1:
             pygame.draw.lines(surface, glow_col, False, points_2d, thickness)
         pygame.draw.aalines(surface, core_col, False, points_2d)
+        if branches and len(points_2d) >= 3 and random.random() < ARC_BRANCH_CHANCE:
+            draw_branch(surface, points_2d, glow_col)
+    return projected
+
+
+def draw_branch(surface, points_2d, color):
+    """Krótka, przygaszona odnoga odchodząca od środka łuku (2D)."""
+    i = random.randint(1, len(points_2d) - 2)
+    (x0, y0), (x1, y1) = points_2d[i], points_2d[i + 1]
+    seg_len = math.hypot(x1 - x0, y1 - y0) or 1.0
+    ang = math.atan2(y1 - y0, x1 - x0) + random.choice((-1, 1)) * random.uniform(0.5, 1.1)
+    length = seg_len * random.uniform(0.25, 0.6)
+    pts = [(x0, y0)]
+    for _ in range(2):
+        a = ang + random.uniform(-0.45, 0.45)
+        pts.append((pts[-1][0] + math.cos(a) * length / 2, pts[-1][1] + math.sin(a) * length / 2))
+    pygame.draw.aalines(surface, scale_color(color, 0.7), False, pts)
+
+
+class HaloPainter:
+    """Rozmyta poświata wzdłuż piorunów: miękkie plamki (gotowe sprite'y) zamiast rozmywania całego ekranu."""
+    def __init__(self):
+        self.base = make_glow_sprite(64, (255, 255, 255), core_strength=0.0, halo_power=2.0)
+        self.gray = {}   # średnica -> przeskalowany szary sprite
+        self.tinted = {} # (kolor zaokrąglony, średnica) -> gotowy sprite (cache między klatkami)
+
+    def _sprite(self, color, d):
+        q = tuple(min(255, (c + 6) // 12 * 12) for c in color)
+        spr = self.tinted.get((q, d))
+        if spr is None:
+            if len(self.tinted) > 1500:
+                self.tinted.clear()
+            g = self.gray.get(d)
+            if g is None:
+                g = self.gray[d] = pygame.transform.smoothscale(self.base, (d, d))
+            spr = g.copy()
+            spr.fill(q, special_flags=pygame.BLEND_RGB_MULT)
+            self.tinted[(q, d)] = spr
+        return spr
+
+    def stroke(self, target, color, points, size_factor):
+        """points: [(x, y, skala)] — plamki w punktach i w połowie między nimi, żeby poświata była ciągła."""
+        if len(points) < 2 or max(color) == 0:
+            return
+        dense = []
+        for a, b in zip(points, points[1:]):
+            dense.append(a)
+            dense.append(((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2))
+        dense.append(points[-1])
+        for x, y, sc in dense:
+            d = max(8, int(sc * size_factor) // 8 * 8)
+            spr = self._sprite(color, d)
+            target.blit(spr, (int(x) - d // 2, int(y) - d // 2), special_flags=pygame.BLEND_RGB_ADD)
 
 
 def blit_additive_scaled(target, sprite, center_pos, w, h):
@@ -375,6 +439,9 @@ def main():
     scroll_z = 0.0
     pulses = [0.0, 0.0, 0.0]
     intensity = INTENSITY_DEFAULT
+    flash = 0.0  # chwilowy błysk wyładowań (szybko gaśnie)
+    halos = HaloPainter()
+    halo_strokes = []  # (kolor, punkty, rozmiar) zbierane w trakcie rysowania łuków
     hud_font = pygame.font.SysFont("consolas,dejavusansmono,monospace", 15)
     show_hud = True
     running = True
@@ -509,16 +576,27 @@ def main():
             # --- KROK 4: Warstwa wyładowań (czysty powidok przez odejmowanie RGB) ---
             trail_surface.blit(decay_surface, (0, 0), special_flags=pygame.BLEND_RGB_SUB)
 
+            flash = max(0.0, flash - dt * 9.0)
+            if random.random() < ARC_FLASH_CHANCE * (0.3 + max(eff) * 1.7) * min(1.0, intensity):
+                flash = random.uniform(0.6, 1.0)
+
+            halo_strokes.clear()
+            halo_gain = (BLOOM_STRENGTH + flash * BLOOM_FLASH_BOOST) * min(1.5, intensity)
+
             pairs = [(0, 1), (1, 2), (2, 0)]
             for i, j in pairs:
                 o1, o2 = orbs[i], orbs[j]
                 e1, e2 = eff[o1.band_idx], eff[o2.band_idx]
                 arc_energy = max(e1, e2)
+                # Migotanie: każdy łuk w każdej klatce ma trochę inną jasność, błysk rozjaśnia wszystkie
+                flick = random.uniform(*ARC_FLICKER) + flash * 0.45
 
                 mixed_col = blend_colors(o1.base_color, o2.base_color, e1 + 0.15, e2 + 0.15)
-                glow_col = scale_color(mixed_col, 0.28 + arc_energy * 0.55)
-                core_col = scale_color(blend_colors(mixed_col, (255, 255, 255), 0.4, 0.6), 0.50 + arc_energy * 0.50)
-                ref_col = scale_color(mixed_col, 0.14 + arc_energy * 0.22)
+                glow_col = scale_color(mixed_col, (0.28 + arc_energy * 0.55) * flick)
+                core_col = scale_color(blend_colors(mixed_col, (255, 255, 255), 0.4, 0.6), (0.50 + arc_energy * 0.50) * flick)
+                ref_col = scale_color(mixed_col, (0.14 + arc_energy * 0.22) * flick)
+                halo_col = scale_color(mixed_col, halo_gain * (0.45 + arc_energy * 0.55) * flick)
+                halo_size = BLOOM_SIZE * (0.8 + arc_energy * 0.7 + flash * 0.6)
                 thickness = 1 + int(arc_energy * 2)
 
                 node1 = o1.nearest_grid_node(z_offset)
@@ -528,19 +606,21 @@ def main():
 
                 jitter = 0.12 + arc_energy * 0.18
                 # Łuki pionowe (sfera -> siatka) + ich odbicia pod taflą
-                draw_jagged_line_3d(trail_surface, camera, (o1.x, o1.y, o1.z), (node1[0], 0, n1_z),
-                                    glow_col, core_col, thickness=thickness, segments=3, jitter=jitter)
+                arc_a = draw_jagged_line_3d(trail_surface, camera, (o1.x, o1.y, o1.z), (node1[0], 0, n1_z),
+                                            glow_col, core_col, thickness=thickness, segments=3, jitter=jitter)
                 draw_jagged_line_3d(trail_surface, camera, (o1.x, -o1.y, o1.z), (node1[0], 0, n1_z),
-                                    ref_col, ref_col, thickness=1, segments=2, jitter=jitter * 0.6)
+                                    ref_col, ref_col, thickness=1, segments=2, jitter=jitter * 0.6, branches=False)
 
                 # Wyładowanie pełzające po węzłach szachownicy
                 path = generate_grid_path(node1, node2, min_x + 2, max_x - 2)
                 pts_2d = []
+                grid_proj = []
                 for gx, gz in path:
                     lift = random.uniform(0.0, 0.08 + arc_energy * 0.32)
                     proj = camera.project(gx, lift, gz - z_offset)
                     if proj:
                         pts_2d.append((proj[0], proj[1]))
+                        grid_proj.append(proj)
                         spark_r = max(1, int(proj[2] * (0.025 + arc_energy * 0.025)))
                         pygame.draw.circle(trail_surface, core_col, (proj[0], proj[1]), spark_r)
 
@@ -549,13 +629,17 @@ def main():
                         pygame.draw.lines(trail_surface, glow_col, False, pts_2d, thickness)
                     pygame.draw.aalines(trail_surface, core_col, False, pts_2d)
 
-                draw_jagged_line_3d(trail_surface, camera, (node2[0], 0, n2_z), (o2.x, o2.y, o2.z),
-                                    glow_col, core_col, thickness=thickness, segments=3, jitter=jitter)
+                arc_b = draw_jagged_line_3d(trail_surface, camera, (node2[0], 0, n2_z), (o2.x, o2.y, o2.z),
+                                            glow_col, core_col, thickness=thickness, segments=3, jitter=jitter)
                 draw_jagged_line_3d(trail_surface, camera, (node2[0], 0, n2_z), (o2.x, -o2.y, o2.z),
-                                    ref_col, ref_col, thickness=1, segments=2, jitter=jitter * 0.6)
+                                    ref_col, ref_col, thickness=1, segments=2, jitter=jitter * 0.6, branches=False)
+                for pts in (arc_a, grid_proj, arc_b):
+                    halo_strokes.append((halo_col, pts, halo_size))
 
             # Addytywne nałożenie warstwy piorunów na scenę
             screen.blit(trail_surface, (0, 0), special_flags=pygame.BLEND_RGB_ADD)
+            for col, pts, size in halo_strokes:
+                halos.stroke(screen, col, pts, size)
 
             # --- KROK 5: Pyłki w powietrzu (bez brudzenia nieba) ---
             for mote in dust:
