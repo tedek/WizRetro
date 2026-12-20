@@ -27,16 +27,19 @@ GRID_HALF_X = 14
 GRID_Z_MIN = 2
 GRID_Z_MAX = 28
 SCROLL_SPEED = 4.5
+NUM_DUST = 70
 
-# Kolory bazowe
-BG_COLOR = (5, 7, 15)
-GRID_COLOR = (25, 60, 100)
+# Paleta atmosferyczna (zamiast płaskiej czerni)
+SKY_TOP_COLOR = (4, 8, 22)
+HORIZON_COLOR = (18, 34, 62)   # Kolor mgły na horyzoncie
+FLOOR_BG_COLOR = (4, 7, 16)
+GRID_COLOR = (35, 85, 135)
 
 
 class AudioAnalyzer:
     """Przechwytuje dźwięk systemowy (loopback) i liczy znormalizowaną energię w 3 pasmach FFT."""
     def __init__(self):
-        self.levels = [0.0, 0.0, 0.0]  # [bas, środek, góra] w zakresie 0.0 - 1.0
+        self.levels = [0.0, 0.0, 0.0]
         self.running = True
         self.active = False
         self._thread = threading.Thread(target=self._loop, daemon=True)
@@ -156,6 +159,42 @@ class Orb:
         return gx, gz
 
 
+class DustMote:
+    """Drobny pyłek w przestrzeni 3D budujący poczucie głębi i paralaksy."""
+    def __init__(self):
+        self.reset(random_z=True)
+
+    def reset(self, random_z=False):
+        self.x = random.uniform(-GRID_HALF_X, GRID_HALF_X)
+        self.y = random.uniform(0.4, 9.5)
+        self.z = random.uniform(GRID_Z_MIN, GRID_Z_MAX) if random_z else GRID_Z_MAX
+        self.drift = random.uniform(-0.3, 0.3)
+
+    def update(self, dt, speed):
+        self.z -= dt * speed * 0.65
+        self.x += dt * self.drift
+        if self.z < GRID_Z_MIN:
+            self.reset(random_z=False)
+
+
+def create_atmosphere_surface(width, height):
+    """Tworzy powierzchnię z pionowym gradientem (niebo -> mgła na horyzoncie -> głębia)."""
+    surf = pygame.Surface((width, height))
+    horizon_y = int(height * 0.44)
+
+    for y in range(height):
+        if y < horizon_y:
+            frac = (y / horizon_y) ** 1.6
+            col = fade_color(HORIZON_COLOR, SKY_TOP_COLOR, frac)
+        else:
+            frac = ((y - horizon_y) / (height - horizon_y)) ** 0.75
+            col = fade_color(FLOOR_BG_COLOR, HORIZON_COLOR, frac)
+        pygame.draw.line(surf, col, (0, y), (width, y))
+
+    surf.set_alpha(72)  # Zachowuje subtelny efekt powidoku przy jednoczesnym rysowaniu mgły
+    return surf
+
+
 def scale_color(color, factor):
     return (
         min(255, max(0, int(color[0] * factor))),
@@ -240,37 +279,43 @@ def draw_jagged_line_3d(surface, camera, p1, p2, glow_col, core_col, thickness=2
         pygame.draw.aalines(surface, core_col, False, points_2d)
 
 
+def draw_soft_glow(surface, pos, radius, color, max_alpha):
+    """Rysuje miękką, koncentryczną poświatę na warstwie SRCALPHA."""
+    for step, scale_r in enumerate((2.2, 1.5, 1.0)):
+        r = max(2, int(radius * scale_r))
+        alpha = int(max_alpha / (step + 1.8))
+        pygame.draw.circle(surface, (*color, alpha), pos, r)
+
+
 def draw_hud(surface, orbs, pulses):
     bar_w, bar_max_h = 14, 70
     start_x, base_y = 20, HEIGHT - 20
     for idx, orb in enumerate(orbs):
         x = start_x + idx * (bar_w + 8)
         h = max(3, int(pulses[idx] * bar_max_h))
-        pygame.draw.rect(surface, (30, 35, 50), (x, base_y - bar_max_h, bar_w, bar_max_h), 1)
+        pygame.draw.rect(surface, (40, 55, 80), (x, base_y - bar_max_h, bar_w, bar_max_h), 1)
         pygame.draw.rect(surface, orb.base_color, (x, base_y - h, bar_w, h))
 
 
 def main():
     pygame.init()
     screen = pygame.display.set_mode((WIDTH, HEIGHT))
-    pygame.display.set_caption("Sonique Grid Discharge 3D - 3-Band FFT (Subtle Bolts)")
+    pygame.display.set_caption("Sonique Grid Discharge 3D - Fog & Reflections")
     clock = pygame.time.Clock()
 
-    # Powierzchnia do efektu powidoku (smużenia)
-    fade_surface = pygame.Surface((WIDTH, HEIGHT))
-    fade_surface.set_alpha(75)
-    fade_surface.fill(BG_COLOR)
-
-    # Osobna warstwa z kanałem alfa dla subtelnych, półprzezroczystych piorunów
-    bolt_surface = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
+    # Gradientowa warstwa atmosfery (jednocześnie robi za mgłę i powidok)
+    atmosphere_surface = create_atmosphere_surface(WIDTH, HEIGHT)
+    # Warstwy z kanałem alfa dla odbić i wyładowań
+    fx_surface = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
 
     audio = AudioAnalyzer()
     camera = Camera()
     orbs = [
-        Orb(0.0, 0.5, 0.90, (0, 200, 255), 0, "BAS"),       # Cyjan
-        Orb(2.1, 1.8, 1.15, (255, 60, 180), 1, "ŚRODEK"),   # Magenta
-        Orb(4.2, 3.3, 0.75, (100, 255, 130), 2, "GÓRA"),    # Neonowa zieleń
+        Orb(0.0, 0.5, 0.90, (0, 200, 255), 0, "BAS"),
+        Orb(2.1, 1.8, 1.15, (255, 60, 180), 1, "ŚRODEK"),
+        Orb(4.2, 3.3, 0.75, (100, 255, 130), 2, "GÓRA"),
     ]
+    dust = [DustMote() for _ in range(NUM_DUST)]
 
     t = 0.0
     scroll_z = 0.0
@@ -289,7 +334,8 @@ def main():
                     pulses[idx] = audio.levels[idx]
 
             bass_pulse = pulses[0]
-            scroll_z += dt * (SCROLL_SPEED + bass_pulse * 5.5)
+            current_speed = SCROLL_SPEED + bass_pulse * 5.5
+            scroll_z += dt * current_speed
             z_offset = scroll_z % 1.0
 
             for event in pygame.event.get():
@@ -310,43 +356,87 @@ def main():
                         pulses[2] = 1.0
 
             camera.update(t)
-            screen.blit(fade_surface, (0, 0))
+            for orb in orbs:
+                orb.update(t, pulses[orb.band_idx])
+            for mote in dust:
+                mote.update(dt, current_speed)
 
-            # Siatka sterowana basem
-            grid_boost = int(bass_pulse * 75)
+            # 1. Tło atmosferyczne z mgłą na horyzoncie
+            screen.blit(atmosphere_surface, (0, 0))
+            fx_surface.fill((0, 0, 0, 0))
+
+            # 2. Odbicia sfer POD taflą szachownicy (y -> -y) + plamy światła na podłodze
+            for orb in sorted(orbs, key=lambda o: o.z, reverse=True):
+                lvl = pulses[orb.band_idx]
+                depth_fade = max(0.15, 1.0 - (orb.z - GRID_Z_MIN) / (GRID_Z_MAX - GRID_Z_MIN))
+
+                # Lustrzane odbicie sfery pod podłogą
+                ref_proj = camera.project(orb.x, -orb.y, orb.z)
+                if ref_proj:
+                    rx, ry, rscale = ref_proj
+                    rrad = max(3, int(rscale * (0.40 + lvl * 0.25)))
+                    ref_alpha = int((35 + lvl * 45) * depth_fade)
+                    draw_soft_glow(fx_surface, (rx, ry), rrad, orb.base_color, ref_alpha)
+
+                # Plama światła (odbicie rozproszone) dokładnie na podłodze pod sferą
+                floor_proj = camera.project(orb.x, 0, orb.z)
+                if floor_proj:
+                    fx, fy, fscale = floor_proj
+                    fw = max(8, int(fscale * (1.2 + lvl * 0.8)))
+                    fh = max(3, int(fw * 0.28))
+                    floor_alpha = int((28 + lvl * 45) * depth_fade)
+                    pygame.draw.ellipse(fx_surface, (*orb.base_color, floor_alpha),
+                                        (fx - fw // 2, fy - fh // 2, fw, fh))
+
+            # Nakładamy odbicia PRZED siatką, żeby linie szachownicy leżały "na tafli"
+            screen.blit(fx_surface, (0, 0))
+            fx_surface.fill((0, 0, 0, 0))
+
+            # 3. Szachownica wtapiająca się w kolor mgły (HORIZON_COLOR)
+            grid_boost = int(bass_pulse * 70)
             base_grid_col = (
                 min(255, GRID_COLOR[0] + grid_boost),
                 min(255, GRID_COLOR[1] + grid_boost),
                 min(255, GRID_COLOR[2] + grid_boost),
             )
 
-            # 1. Linie podłużne
+            # Linie podłużne podzielone na 3 odcinki, żeby płynnie wtapiały się w mgłę
+            z_slices = [GRID_Z_MIN, 10, 19, GRID_Z_MAX]
             for x in range(-GRID_HALF_X, GRID_HALF_X + 1):
-                p_start = camera.project(x, 0, GRID_Z_MIN)
-                p_end = camera.project(x, 0, GRID_Z_MAX)
-                if p_start and p_end:
-                    pygame.draw.line(screen, fade_color(base_grid_col, BG_COLOR, 0.75), p_start[:2], p_end[:2], 1)
+                for k in range(len(z_slices) - 1):
+                    z0, z1 = z_slices[k], z_slices[k + 1]
+                    p_start = camera.project(x, 0, z0)
+                    p_end = camera.project(x, 0, z1)
+                    if p_start and p_end:
+                        mid_z = (z0 + z1) * 0.5
+                        fog = (1.0 - (mid_z - GRID_Z_MIN) / (GRID_Z_MAX - GRID_Z_MIN)) ** 1.3
+                        col = fade_color(base_grid_col, HORIZON_COLOR, fog)
+                        pygame.draw.line(screen, col, p_start[:2], p_end[:2], 1)
 
-            # 2. Linie poprzeczne z mgłą
+            # Linie poprzeczne
             for z in range(GRID_Z_MIN, GRID_Z_MAX + 1):
                 z_pos = z - z_offset
                 if z_pos < GRID_Z_MIN:
                     continue
-                depth_factor = 1.0 - (z_pos - GRID_Z_MIN) / (GRID_Z_MAX - GRID_Z_MIN)
-                col = fade_color(base_grid_col, BG_COLOR, depth_factor)
+                fog = (1.0 - (z_pos - GRID_Z_MIN) / (GRID_Z_MAX - GRID_Z_MIN)) ** 1.3
+                col = fade_color(base_grid_col, HORIZON_COLOR, fog)
 
                 p_start = camera.project(-GRID_HALF_X, 0, z_pos)
                 p_end = camera.project(GRID_HALF_X, 0, z_pos)
                 if p_start and p_end:
                     pygame.draw.line(screen, col, p_start[:2], p_end[:2], 1)
 
-            # 3. Aktualizacja pozycji sfer wg ich pasm
-            for orb in orbs:
-                orb.update(t, pulses[orb.band_idx])
+            # 4. Pyłki w przestrzeni 3D (z wygaszaniem w mgle)
+            for mote in dust:
+                proj = camera.project(mote.x, mote.y, mote.z)
+                if proj:
+                    mx, my, mscale = proj
+                    fog = max(0.0, 1.0 - (mote.z - GRID_Z_MIN) / (GRID_Z_MAX - GRID_Z_MIN))
+                    alpha = int(20 + fog * 110)
+                    r = max(1, int(mscale * 0.04))
+                    pygame.draw.circle(fx_surface, (160, 210, 255, alpha), (mx, my), r)
 
-            # 4. Subtelne, półprzezroczyste wyładowania na warstwie bolt_surface
-            bolt_surface.fill((0, 0, 0, 0))
-
+            # 5. Subtelne wyładowania na warstwie fx_surface
             pairs = [(0, 1), (1, 2), (2, 0)]
             for i, j in pairs:
                 o1, o2 = orbs[i], orbs[j]
@@ -354,12 +444,12 @@ def main():
                 arc_energy = max(e1, e2)
 
                 mixed_col = blend_colors(o1.base_color, o2.base_color, e1 + 0.15, e2 + 0.15)
-                alpha_glow = int(35 + arc_energy * 85)   # Zakres alfa poświaty: 35–120
-                alpha_core = int(85 + arc_energy * 125)  # Zakres alfa rdzenia: 85–210
+                alpha_glow = int(35 + arc_energy * 85)
+                alpha_core = int(85 + arc_energy * 125)
 
                 glow_col = (*scale_color(mixed_col, 0.45 + arc_energy * 0.55), alpha_glow)
                 core_col = (*blend_colors(mixed_col, (255, 255, 255), 0.35, 0.65 + arc_energy * 0.35), alpha_core)
-                thickness = 1 + int(arc_energy * 2)      # Cienka poświata: 1–3 px
+                thickness = 1 + int(arc_energy * 2)
 
                 node1 = o1.nearest_grid_node(z_offset)
                 node2 = o2.nearest_grid_node(z_offset)
@@ -367,7 +457,7 @@ def main():
                 n2_z = node2[1] - z_offset
 
                 jitter = 0.14 + arc_energy * 0.20
-                draw_jagged_line_3d(bolt_surface, camera, (o1.x, o1.y, o1.z), (node1[0], 0, n1_z),
+                draw_jagged_line_3d(fx_surface, camera, (o1.x, o1.y, o1.z), (node1[0], 0, n1_z),
                                     glow_col, core_col, thickness=thickness, segments=3, jitter=jitter)
 
                 path = generate_grid_path(node1, node2)
@@ -378,18 +468,16 @@ def main():
                     if proj:
                         pts_2d.append((proj[0], proj[1]))
                         spark_r = max(1, int(proj[2] * (0.03 + arc_energy * 0.03)))
-                        pygame.draw.circle(bolt_surface, core_col, (proj[0], proj[1]), spark_r)
+                        pygame.draw.circle(fx_surface, core_col, (proj[0], proj[1]), spark_r)
 
                 if len(pts_2d) >= 2:
-                    pygame.draw.lines(bolt_surface, glow_col, False, pts_2d, thickness)
-                    pygame.draw.aalines(bolt_surface, core_col, False, pts_2d)
+                    pygame.draw.lines(fx_surface, glow_col, False, pts_2d, thickness)
+                    pygame.draw.aalines(fx_surface, core_col, False, pts_2d)
 
-                draw_jagged_line_3d(bolt_surface, camera, (node2[0], 0, n2_z), (o2.x, o2.y, o2.z),
+                draw_jagged_line_3d(fx_surface, camera, (node2[0], 0, n2_z), (o2.x, o2.y, o2.z),
                                     glow_col, core_col, thickness=thickness, segments=3, jitter=jitter)
 
-            screen.blit(bolt_surface, (0, 0))
-
-            # 5. Rysowanie sfer
+            # 6. Miękka poświata (glow) właściwych sfer + same sfery
             for orb in sorted(orbs, key=lambda o: o.z, reverse=True):
                 proj = camera.project(orb.x, orb.y, orb.z)
                 if proj:
@@ -397,11 +485,21 @@ def main():
                     lvl = pulses[orb.band_idx]
                     radius = max(4, int(scale * (0.40 + lvl * 0.28)))
 
-                    body_col = scale_color(orb.base_color, 0.35 + lvl * 0.65)
-                    rim_col = blend_colors(orb.base_color, (255, 255, 255), 1.0 - lvl * 0.6, lvl * 0.6)
-                    spec_col = scale_color((255, 255, 255), 0.45 + lvl * 0.55)
+                    # Miękka aureola na warstwie SRCALPHA
+                    draw_soft_glow(fx_surface, (sx, sy), radius, orb.base_color, int(55 + lvl * 95))
 
-                    pygame.draw.circle(screen, rim_col, (sx, sy), radius + 3 + int(lvl * 4), 2)
+            screen.blit(fx_surface, (0, 0))
+
+            # Twarde rdzenie sfer na samym wierzchu
+            for orb in sorted(orbs, key=lambda o: o.z, reverse=True):
+                proj = camera.project(orb.x, orb.y, orb.z)
+                if proj:
+                    sx, sy, scale = proj
+                    lvl = pulses[orb.band_idx]
+                    radius = max(4, int(scale * (0.40 + lvl * 0.28)))
+                    body_col = scale_color(orb.base_color, 0.40 + lvl * 0.60)
+                    spec_col = scale_color((255, 255, 255), 0.55 + lvl * 0.45)
+
                     pygame.draw.circle(screen, body_col, (sx, sy), radius)
                     pygame.draw.circle(screen, spec_col, (sx - radius // 3, sy - radius // 3), max(2, radius // 3))
 
