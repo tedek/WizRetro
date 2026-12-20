@@ -38,9 +38,9 @@ DUST_SIZE = 0.16             # średnica rozmytej plamki względem skali perspek
 DUST_LEVELS = 8              # ile wariantów jasności przygotować (mgła z odległością)
 
 # Sterowanie na żywo: strzałki GÓRA/DÓŁ = czułość audio, LEWO/PRAWO = siła efektu, 0 = reset
-SENSITIVITY_DEFAULT = 1.0
+SENSITIVITY_DEFAULT = 0.6
 SENSITIVITY_RANGE = (0.2, 3.0)
-INTENSITY_DEFAULT = 1.0
+INTENSITY_DEFAULT = 0.6
 INTENSITY_RANGE = (0.0, 2.0)
 ADJUST_STEP = 0.1
 
@@ -52,9 +52,9 @@ BLOOM_STRENGTH = 0.30        # bazowa jasność rozmytej poświaty wokół pioru
 BLOOM_FLASH_BOOST = 0.45     # dodatkowa poświata w chwili błysku
 BLOOM_SIZE = 0.9             # średnica poświaty względem skali perspektywy (rośnie z energią i błyskiem)
 
-# Tryb lekki dla słabszych komputerów: python Wizualizacja.py --lekki
-# Mniejsza rozdzielczość renderowania (okno i tak skaluje się do ekranu), 30 FPS, mniej pyłków.
-LIGHT_MODE = "--lekki" in sys.argv
+# Tryb lekki (domyślny): mniejsza rozdzielczość renderowania (okno i tak skaluje się do ekranu), 30 FPS, mniej pyłków.
+# Pełna jakość 1280x720 / 60 FPS: python Wizualizacja.py --pelny
+LIGHT_MODE = "--pelny" not in sys.argv
 if LIGHT_MODE:
     WIDTH, HEIGHT = 960, 540
     FPS = 30
