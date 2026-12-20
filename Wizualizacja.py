@@ -148,7 +148,6 @@ class Orb:
     def update(self, t, band_level):
         self.x = math.sin(t * self.speed + self.phase_x) * (GRID_HALF_X - 4.5)
         self.z = 13.0 + math.cos(t * self.speed * 0.7 + self.phase_z) * 7.0
-        # Wysokość bezpośrednio napędzana energią przypisanego pasma
         self.y = 1.6 + math.sin(t * 2.1 + self.phase_x) * 0.6 + band_level * 2.4
 
     def nearest_grid_node(self, z_offset):
@@ -166,7 +165,6 @@ def scale_color(color, factor):
 
 
 def blend_colors(c1, c2, w1, w2):
-    """Miesza dwa kolory proporcjonalnie do wag (energii pasm)."""
     total = w1 + w2
     if total <= 1e-6:
         return c1
@@ -222,7 +220,7 @@ def generate_grid_path(start_node, end_node):
     return path
 
 
-def draw_jagged_line_3d(surface, camera, p1, p2, glow_col, core_col, thickness=4, segments=4, jitter=0.22):
+def draw_jagged_line_3d(surface, camera, p1, p2, glow_col, core_col, thickness=2, segments=4, jitter=0.22):
     points_2d = []
     for i in range(segments + 1):
         frac = i / segments
@@ -239,11 +237,10 @@ def draw_jagged_line_3d(surface, camera, p1, p2, glow_col, core_col, thickness=4
 
     if len(points_2d) >= 2:
         pygame.draw.lines(surface, glow_col, False, points_2d, thickness)
-        pygame.draw.lines(surface, core_col, False, points_2d, 1)
+        pygame.draw.aalines(surface, core_col, False, points_2d)
 
 
 def draw_hud(surface, orbs, pulses):
-    """Dyskretny wskaźnik 3 pasm w lewym dolnym rogu (przełączany klawiszem H)."""
     bar_w, bar_max_h = 14, 70
     start_x, base_y = 20, HEIGHT - 20
     for idx, orb in enumerate(orbs):
@@ -256,12 +253,16 @@ def draw_hud(surface, orbs, pulses):
 def main():
     pygame.init()
     screen = pygame.display.set_mode((WIDTH, HEIGHT))
-    pygame.display.set_caption("Sonique Grid Discharge 3D - 3-Band FFT")
+    pygame.display.set_caption("Sonique Grid Discharge 3D - 3-Band FFT (Subtle Bolts)")
     clock = pygame.time.Clock()
 
+    # Powierzchnia do efektu powidoku (smużenia)
     fade_surface = pygame.Surface((WIDTH, HEIGHT))
     fade_surface.set_alpha(75)
     fade_surface.fill(BG_COLOR)
+
+    # Osobna warstwa z kanałem alfa dla subtelnych, półprzezroczystych piorunów
+    bolt_surface = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
 
     audio = AudioAnalyzer()
     camera = Camera()
@@ -282,7 +283,6 @@ def main():
             dt = clock.tick(FPS) / 1000.0
             t += dt
 
-            # Wygaszanie i pobieranie poziomów z 3 pasm FFT
             for idx in range(3):
                 pulses[idx] = max(0.0, pulses[idx] - dt * 3.2)
                 if audio.levels[idx] > pulses[idx]:
@@ -301,13 +301,13 @@ def main():
                     elif event.key == pygame.K_h:
                         show_hud = not show_hud
                     elif event.key == pygame.K_SPACE:
-                        pulses = [1.0, 0.8, 0.8]  # Test wszystkich pasm
+                        pulses = [1.0, 0.8, 0.8]
                     elif event.key == pygame.K_1:
-                        pulses[0] = 1.0           # Test basu
+                        pulses[0] = 1.0
                     elif event.key == pygame.K_2:
-                        pulses[1] = 1.0           # Test środka
+                        pulses[1] = 1.0
                     elif event.key == pygame.K_3:
-                        pulses[2] = 1.0           # Test góry
+                        pulses[2] = 1.0
 
             camera.update(t)
             screen.blit(fade_surface, (0, 0))
@@ -344,46 +344,52 @@ def main():
             for orb in orbs:
                 orb.update(t, pulses[orb.band_idx])
 
-            # 4. Wyładowania z kolorem mieszanym z obu połączonych pasm
+            # 4. Subtelne, półprzezroczyste wyładowania na warstwie bolt_surface
+            bolt_surface.fill((0, 0, 0, 0))
+
             pairs = [(0, 1), (1, 2), (2, 0)]
             for i, j in pairs:
                 o1, o2 = orbs[i], orbs[j]
                 e1, e2 = pulses[o1.band_idx], pulses[o2.band_idx]
                 arc_energy = max(e1, e2)
 
-                # Kolor łuku przechyla się w stronę pasma, które akurat mocniej uderza
                 mixed_col = blend_colors(o1.base_color, o2.base_color, e1 + 0.15, e2 + 0.15)
-                glow_col = scale_color(mixed_col, 0.45 + arc_energy * 0.55)
-                core_col = blend_colors(mixed_col, (255, 255, 255), 0.35, 0.65 + arc_energy * 0.35)
-                thickness = 2 + int(arc_energy * 5)
+                alpha_glow = int(35 + arc_energy * 85)   # Zakres alfa poświaty: 35–120
+                alpha_core = int(85 + arc_energy * 125)  # Zakres alfa rdzenia: 85–210
+
+                glow_col = (*scale_color(mixed_col, 0.45 + arc_energy * 0.55), alpha_glow)
+                core_col = (*blend_colors(mixed_col, (255, 255, 255), 0.35, 0.65 + arc_energy * 0.35), alpha_core)
+                thickness = 1 + int(arc_energy * 2)      # Cienka poświata: 1–3 px
 
                 node1 = o1.nearest_grid_node(z_offset)
                 node2 = o2.nearest_grid_node(z_offset)
                 n1_z = node1[1] - z_offset
                 n2_z = node2[1] - z_offset
 
-                jitter = 0.14 + arc_energy * 0.22
-                draw_jagged_line_3d(screen, camera, (o1.x, o1.y, o1.z), (node1[0], 0, n1_z),
+                jitter = 0.14 + arc_energy * 0.20
+                draw_jagged_line_3d(bolt_surface, camera, (o1.x, o1.y, o1.z), (node1[0], 0, n1_z),
                                     glow_col, core_col, thickness=thickness, segments=3, jitter=jitter)
 
                 path = generate_grid_path(node1, node2)
                 pts_2d = []
                 for gx, gz in path:
-                    lift = random.uniform(0.0, 0.10 + arc_energy * 0.45)
+                    lift = random.uniform(0.0, 0.10 + arc_energy * 0.40)
                     proj = camera.project(gx, lift, gz - z_offset)
                     if proj:
                         pts_2d.append((proj[0], proj[1]))
-                        spark_r = max(1, int(proj[2] * (0.05 + arc_energy * 0.05)))
-                        pygame.draw.circle(screen, core_col, (proj[0], proj[1]), spark_r)
+                        spark_r = max(1, int(proj[2] * (0.03 + arc_energy * 0.03)))
+                        pygame.draw.circle(bolt_surface, core_col, (proj[0], proj[1]), spark_r)
 
                 if len(pts_2d) >= 2:
-                    pygame.draw.lines(screen, glow_col, False, pts_2d, thickness)
-                    pygame.draw.lines(screen, core_col, False, pts_2d, 1)
+                    pygame.draw.lines(bolt_surface, glow_col, False, pts_2d, thickness)
+                    pygame.draw.aalines(bolt_surface, core_col, False, pts_2d)
 
-                draw_jagged_line_3d(screen, camera, (node2[0], 0, n2_z), (o2.x, o2.y, o2.z),
+                draw_jagged_line_3d(bolt_surface, camera, (node2[0], 0, n2_z), (o2.x, o2.y, o2.z),
                                     glow_col, core_col, thickness=thickness, segments=3, jitter=jitter)
 
-            # 5. Rysowanie sfer (jasność i rozmiar sterowane energią własnego pasma)
+            screen.blit(bolt_surface, (0, 0))
+
+            # 5. Rysowanie sfer
             for orb in sorted(orbs, key=lambda o: o.z, reverse=True):
                 proj = camera.project(orb.x, orb.y, orb.z)
                 if proj:
@@ -391,7 +397,6 @@ def main():
                     lvl = pulses[orb.band_idx]
                     radius = max(4, int(scale * (0.40 + lvl * 0.28)))
 
-                    # Od przygaszonej bazy (35%) do pełnej jasności + rozbłysk ku bieli
                     body_col = scale_color(orb.base_color, 0.35 + lvl * 0.65)
                     rim_col = blend_colors(orb.base_color, (255, 255, 255), 1.0 - lvl * 0.6, lvl * 0.6)
                     spec_col = scale_color((255, 255, 255), 0.45 + lvl * 0.55)
