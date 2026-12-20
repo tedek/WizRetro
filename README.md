@@ -54,3 +54,7 @@ Wizualizacja jest inspirowana wtyczką **Spec'n'Hopp 1.1** do odtwarzacza Soniqu
 WizRetro to niezależny kod napisany od zera w Pythonie. Nie zawiera kodu ani plików graficznych z oryginalnej wtyczki ani z Soniqueviewer. Wzięliśmy z nich tylko ogólny klimat. Dziękujemy autorom za inspirację.
 
 Nazwa Sonique należy do jej właścicieli. Ten projekt nie jest z nimi powiązany.
+
+## Licencja
+
+MIT — zobacz plik [LICENSE](LICENSE).
