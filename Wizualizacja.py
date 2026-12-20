@@ -7,62 +7,62 @@ import warnings
 import numpy as np
 import soundcard as sc
 
-# Chwilowe przerwy w nagraniu (program na moment nie nadążył odebrać dźwięku) są niegroźne — bez spamu w konsoli
+# Brief recording gaps (the loop didn't read audio in time) are harmless - keep the console clean
 warnings.filterwarnings("ignore", message="data discontinuity in recording")
 
-# --- KONFIGURACJA ---
+# --- CONFIGURATION ---
 WIDTH, HEIGHT = 1280, 720
 FPS = 60
 
-# Parametry audio / FFT
+# Audio / FFT parameters
 SAMPLE_RATE = 48000
 BLOCK_SIZE = 1024
 
-# Pasma: (min_hz, max_hz)
+# Bands: (min_hz, max_hz)
 BANDS = [
-    (40, 190),      # 0: BAS
-    (250, 2200),    # 1: ŚRODEK
-    (2500, 12000),  # 2: GÓRA
+    (40, 190),      # 0: BASS
+    (250, 2200),    # 1: MID
+    (2500, 12000),  # 2: HIGH
 ]
 
-# Parametry kamery i siatki 3D
+# Camera and 3D grid parameters
 FOV = 620
-GRID_HALF_X = 28      # Zasięg siatki na boki względem kamery
+GRID_HALF_X = 28      # Grid reach to the sides of the camera
 GRID_Z_MIN = 2
 GRID_Z_MAX = 32
 SCROLL_SPEED = 4.2
 NUM_DUST = 65
 DUST_COLOR = (170, 220, 255)
-DUST_MAX_BRIGHTNESS = 0.32   # jasność najbliższych pyłków (0-1) — mniejsza = subtelniej
-DUST_SIZE = 0.16             # średnica rozmytej plamki względem skali perspektywy
-DUST_LEVELS = 8              # ile wariantów jasności przygotować (mgła z odległością)
+DUST_MAX_BRIGHTNESS = 0.32   # brightness of the nearest motes (0-1), lower = subtler
+DUST_SIZE = 0.16             # blurred mote diameter relative to perspective scale
+DUST_LEVELS = 8              # number of brightness variants (distance fog)
 
-# Sterowanie na żywo: strzałki GÓRA/DÓŁ = czułość audio, LEWO/PRAWO = siła efektu, 0 = reset
+# Live controls: UP/DOWN arrows = audio sensitivity, LEFT/RIGHT = effect intensity, 0 = reset
 SENSITIVITY_DEFAULT = 0.6
 SENSITIVITY_RANGE = (0.2, 3.0)
 INTENSITY_DEFAULT = 0.6
 INTENSITY_RANGE = (0.0, 2.0)
 ADJUST_STEP = 0.1
 
-# Charakter wyładowań: migotanie, błyski, poświata (bloom) i rozgałęzienia
-ARC_FLICKER = (0.55, 1.0)    # losowa jasność łuku w każdej klatce (min, max)
-ARC_FLASH_CHANCE = 0.03      # szansa na błysk na klatkę (rośnie z energią dźwięku)
-ARC_BRANCH_CHANCE = 0.35     # szansa na krótką odnogę od łuku
-BLOOM_STRENGTH = 0.30        # bazowa jasność rozmytej poświaty wokół piorunów
-BLOOM_FLASH_BOOST = 0.45     # dodatkowa poświata w chwili błysku
-BLOOM_SIZE = 0.9             # średnica poświaty względem skali perspektywy (rośnie z energią i błyskiem)
+# Discharge look: flicker, flashes, glow (bloom) and branches
+ARC_FLICKER = (0.55, 1.0)    # random arc brightness each frame (min, max)
+ARC_FLASH_CHANCE = 0.03      # flash chance per frame (grows with audio energy)
+ARC_BRANCH_CHANCE = 0.35     # chance of a short branch off an arc
+BLOOM_STRENGTH = 0.30        # base brightness of the soft glow around bolts
+BLOOM_FLASH_BOOST = 0.45     # extra glow during a flash
+BLOOM_SIZE = 0.9             # glow diameter relative to perspective scale (grows with energy and flashes)
 
-# Tryb lekki (domyślny): mniejsza rozdzielczość renderowania (okno i tak skaluje się do ekranu), 30 FPS, mniej pyłków.
-# Pełna jakość 1280x720 / 60 FPS: python Wizualizacja.py --pelny
-LIGHT_MODE = "--pelny" not in sys.argv
+# Light mode (default): lower render resolution (the window still scales to the screen), 30 FPS, fewer motes.
+# Full quality 1280x720 / 60 FPS: python Wizualizacja.py --full  (--pelny also works)
+LIGHT_MODE = not ({"--full", "--pelny"} & set(sys.argv))
 if LIGHT_MODE:
     WIDTH, HEIGHT = 960, 540
     FPS = 30
     NUM_DUST = 40
-FOV = FOV * WIDTH / 1280     # perspektywa niezależna od rozdzielczości
-FRAME_SCALE = 60 / FPS       # efekty liczone „na klatkę” wyglądają tak samo przy innym FPS
+FOV = FOV * WIDTH / 1280     # resolution-independent perspective
+FRAME_SCALE = 60 / FPS       # per-frame effects look the same at any FPS
 
-# Paleta atmosferyczna
+# Atmospheric palette
 SKY_TOP_COLOR = (3, 5, 14)
 HORIZON_COLOR = (16, 32, 58)
 FLOOR_BG_COLOR = (3, 6, 14)
@@ -70,10 +70,10 @@ GRID_COLOR = (40, 100, 165)
 
 
 class AudioAnalyzer:
-    """Przechwytuje dźwięk systemowy (loopback) i liczy dynamiczną obwiednię w 3 pasmach FFT."""
+    """Captures system audio (loopback) and computes a dynamic envelope in 3 FFT bands."""
     def __init__(self):
         self.levels = [0.0, 0.0, 0.0]
-        self.sensitivity = SENSITIVITY_DEFAULT  # wzmocnienie sygnału przed progiem
+        self.sensitivity = SENSITIVITY_DEFAULT  # signal gain before the threshold
         self.running = True
         self.active = False
         self._thread = threading.Thread(target=self._loop, daemon=True)
@@ -84,18 +84,18 @@ class AudioAnalyzer:
             default_speaker = sc.default_speaker()
             mic = sc.get_microphone(id=str(default_speaker.name), include_loopback=True)
         except Exception as e:
-            print(f"[Audio] Brak loopback ({e}). Tryb ręczny: SPACJA / 1-3.")
+            print(f"[Audio] No loopback device ({e}). Manual mode: SPACE / 1-3.")
             return
 
         freqs = np.fft.rfftfreq(BLOCK_SIZE, 1.0 / SAMPLE_RATE)
         masks = [(freqs >= lo) & (freqs <= hi) for lo, hi in BANDS]
         window = np.hanning(BLOCK_SIZE)
 
-        # Peak follower: szybki atak, powolny opad (eliminuje przester na 100%)
+        # Peak follower: fast attack, slow release (avoids pinning at 100%)
         peaks = [1e-3, 1e-3, 1e-3]
 
         self.active = True
-        print(f"[Audio] Nasłuch 3-pasmowy aktywny na: {default_speaker.name}")
+        print(f"[Audio] 3-band listener active on: {default_speaker.name}")
 
         with mic.recorder(samplerate=SAMPLE_RATE, blocksize=BLOCK_SIZE) as recorder:
             while self.running:
@@ -117,14 +117,14 @@ class AudioAnalyzer:
                     else:
                         peaks[idx] = max(peaks[idx] * 0.992, 1e-4)
 
-                    # Normalizacja do lokalnego szczytu + ekspander dynamiki
+                    # Normalize to the local peak + dynamics expander
                     if peaks[idx] > 1e-4:
                         norm = energy / peaks[idx] * self.sensitivity
                         val = max(0.0, min(1.0, (norm - 0.15) / 0.85)) ** 1.65
                     else:
                         val = 0.0
 
-                    # Szybki atak, płynny opad
+                    # Fast attack, smooth release
                     if val > self.levels[idx]:
                         self.levels[idx] = val
                     else:
@@ -135,7 +135,7 @@ class AudioAnalyzer:
 
 
 class Camera:
-    """Kamera 3D z delikatnym, płynnym kołysaniem."""
+    """3D camera with a gentle, smooth sway."""
     def __init__(self):
         self.x = 0.0
         self.y = 5.2
@@ -146,7 +146,7 @@ class Camera:
         self._trig()
 
     def _trig(self):
-        # Sinusy/cosinusy kątów liczone raz na klatkę, nie przy każdym rzutowanym punkcie
+        # Angle sin/cos computed once per frame, not for every projected point
         self.cy, self.sy = math.cos(self.yaw), math.sin(self.yaw)
         self.cp, self.sp = math.cos(self.pitch), math.sin(self.pitch)
         self.cr, self.sr = math.cos(self.roll), math.sin(self.roll)
@@ -186,12 +186,12 @@ class Camera:
 
 
 def make_glow_sprite(size, color, core_strength=0.85, halo_power=2.8):
-    """Generuje w NumPy gładką teksturę radialnej poświaty (bez schodków) do BLEND_RGB_ADD."""
+    """Builds a smooth radial glow texture in NumPy (no banding) for BLEND_RGB_ADD."""
     coords = np.linspace(-1.0, 1.0, size, dtype=np.float32)
     xx, yy = np.meshgrid(coords, coords)
     dist = np.sqrt(xx * xx + yy * yy)
 
-    # Miękka aureola Gaussa schodząca idealnie do 0 na krawędzi
+    # Soft Gaussian-like halo falling exactly to 0 at the edge
     falloff = np.clip(1.0 - dist, 0.0, 1.0)
     halo = falloff ** halo_power
     core = (np.clip(1.0 - dist * 3.4, 0.0, 1.0) ** 2.2) * core_strength
@@ -205,7 +205,7 @@ def make_glow_sprite(size, color, core_strength=0.85, halo_power=2.8):
 
 
 def create_sky_background(width, height):
-    """Czysty, gładki gradient tła z łuną na horyzoncie (rysowany bez powidoku)."""
+    """Clean, smooth background gradient with a horizon glow (drawn without trails)."""
     surf = pygame.Surface((width, height)).convert()
     horizon_y = int(height * 0.43)
 
@@ -221,7 +221,7 @@ def create_sky_background(width, height):
 
 
 class Orb:
-    """Lewitująca sfera z pre-renderowanymi teksturami światła i odbić."""
+    """Floating orb with pre-rendered light and reflection textures."""
     def __init__(self, phase_x, phase_z, speed, base_color, band_idx):
         self.phase_x = phase_x
         self.phase_z = phase_z
@@ -232,7 +232,7 @@ class Orb:
         self.y = 2.0
         self.z = 12.0
 
-        # Tekstury światła generowane raz przy starcie
+        # Light textures generated once at startup
         self.sprite_orb = make_glow_sprite(128, base_color, core_strength=0.95, halo_power=3.0)
         self.sprite_ref = make_glow_sprite(96, scale_color(base_color, 0.45), core_strength=0.15, halo_power=2.2)
         self.sprite_pool = make_glow_sprite(96, scale_color(base_color, 0.55), core_strength=0.0, halo_power=2.4)
@@ -249,7 +249,7 @@ class Orb:
 
 
 class DustMote:
-    """Drobny pyłek lecący w przestrzeni 3D."""
+    """A small dust mote drifting through 3D space."""
     def __init__(self):
         self.reset(random_z=True)
 
@@ -331,7 +331,7 @@ def generate_grid_path(start_node, end_node, min_x, max_x):
 
 
 def draw_jagged_line_3d(surface, camera, p1, p2, glow_col, core_col, thickness=2, segments=4, jitter=0.18, branches=True):
-    """Rysuje poszarpany łuk; zwraca rzutowane punkty [(x, y, skala)] (np. pod poświatę)."""
+    """Draws a jagged arc; returns projected points [(x, y, scale)] (e.g. for the glow)."""
     points_2d = []
     projected = []
     for i in range(segments + 1):
@@ -358,7 +358,7 @@ def draw_jagged_line_3d(surface, camera, p1, p2, glow_col, core_col, thickness=2
 
 
 def draw_branch(surface, points_2d, color):
-    """Krótka, przygaszona odnoga odchodząca od środka łuku (2D)."""
+    """Short, dimmed branch forking off the middle of an arc (2D)."""
     i = random.randint(1, len(points_2d) - 2)
     (x0, y0), (x1, y1) = points_2d[i], points_2d[i + 1]
     seg_len = math.hypot(x1 - x0, y1 - y0) or 1.0
@@ -372,11 +372,11 @@ def draw_branch(surface, points_2d, color):
 
 
 class HaloPainter:
-    """Rozmyta poświata wzdłuż piorunów: miękkie plamki (gotowe sprite'y) zamiast rozmywania całego ekranu."""
+    """Soft glow along the bolts: blurred sprites instead of blurring the whole screen."""
     def __init__(self):
         self.base = make_glow_sprite(64, (255, 255, 255), core_strength=0.0, halo_power=2.0)
-        self.gray = {}   # średnica -> przeskalowany szary sprite
-        self.tinted = {} # (kolor zaokrąglony, średnica) -> gotowy sprite (cache między klatkami)
+        self.gray = {}   # diameter -> scaled grayscale sprite
+        self.tinted = {} # (rounded color, diameter) -> tinted sprite (cached across frames)
 
     def _sprite(self, color, d):
         q = tuple(min(255, (c + 6) // 12 * 12) for c in color)
@@ -393,7 +393,7 @@ class HaloPainter:
         return spr
 
     def stroke(self, target, color, points, size_factor):
-        """points: [(x, y, skala)] — plamki w punktach i w połowie między nimi, żeby poświata była ciągła."""
+        """points: [(x, y, scale)] - sprites at each point and halfway between, so the glow is continuous."""
         if len(points) < 2 or max(color) == 0:
             return
         dense = []
@@ -411,7 +411,7 @@ _scaled_cache = {}
 
 
 def blit_additive_scaled(target, sprite, center_pos, w, h):
-    """Skaluje miękki sprite i nakłada go addytywnie w punkcie center_pos (przeskalowane wersje w cache)."""
+    """Scales a soft sprite and blits it additively at center_pos (scaled versions are cached)."""
     w, h = max(4, int(w) // 2 * 2), max(4, int(h) // 2 * 2)
     key = (id(sprite), w, h)
     scaled = _scaled_cache.get(key)
@@ -426,7 +426,7 @@ def draw_hud(surface, orbs, pulses, font=None, sensitivity=1.0, intensity=1.0):
     bar_w, bar_max_h = 12, 64
     start_x, base_y = 20, HEIGHT - 20
     if font:
-        text = f"Czułość {sensitivity:.1f}  (↑/↓)    Siła {intensity:.1f}  (←/→)    0 = reset"
+        text = f"Sensitivity {sensitivity:.1f}  (↑/↓)    Intensity {intensity:.1f}  (←/→)    0 = reset"
         surface.blit(font.render(text, True, (120, 160, 200)), (start_x + 3 * (bar_w + 7) + 10, base_y - 16))
     for idx, orb in enumerate(orbs):
         x = start_x + idx * (bar_w + 7)
@@ -442,24 +442,24 @@ def main():
     pygame.display.set_caption("WizRetro")
     clock = pygame.time.Clock()
 
-    # 1. Czyste tło z gradientem horyzontu (zero brudnych artefaktów)
+    # 1. Clean background with a horizon gradient (no dirty artifacts)
     sky_bg = create_sky_background(WIDTH, HEIGHT)
 
-    # 2. Warstwa powidoku dla piorunów (wygaszana dokładnie do (0,0,0) przez BLEND_RGB_SUB)
+    # 2. Trail layer for the bolts (fades exactly to (0,0,0) via BLEND_RGB_SUB)
     trail_surface = pygame.Surface((WIDTH, HEIGHT)).convert()
     trail_surface.fill((0, 0, 0))
     decay_surface = pygame.Surface((WIDTH, HEIGHT)).convert()
-    decay_surface.fill(tuple(min(255, round(c * FRAME_SCALE)) for c in (14, 15, 18)))  # Prędkość zanikania śladu (wyższa = krótszy powidok)
+    decay_surface.fill(tuple(min(255, round(c * FRAME_SCALE)) for c in (14, 15, 18)))  # Trail fade speed (higher = shorter trail)
 
     audio = AudioAnalyzer()
     camera = Camera()
     orbs = [
-        Orb(0.0, 0.5, 0.85, (0, 210, 255), 0),    # BAS - cyjan
-        Orb(2.1, 1.8, 1.10, (255, 55, 175), 1),   # ŚRODEK - magenta
-        Orb(4.2, 3.3, 0.72, (90, 255, 130), 2),   # GÓRA - neonowa zieleń
+        Orb(0.0, 0.5, 0.85, (0, 210, 255), 0),    # BASS - cyan
+        Orb(2.1, 1.8, 1.10, (255, 55, 175), 1),   # MID - magenta
+        Orb(4.2, 3.3, 0.72, (90, 255, 130), 2),   # HIGH - neon green
     ]
     dust = [DustMote() for _ in range(NUM_DUST)]
-    # Miękkie, rozmyte plamki pyłu (bez twardego rdzenia), w kilku poziomach jasności dla mgły
+    # Soft, blurred dust sprites (no hard core) in several brightness levels for fog
     dust_sprites = [
         make_glow_sprite(48, scale_color(DUST_COLOR, DUST_MAX_BRIGHTNESS * (i + 1) / DUST_LEVELS),
                          core_strength=0.0, halo_power=1.6)
@@ -470,9 +470,9 @@ def main():
     scroll_z = 0.0
     pulses = [0.0, 0.0, 0.0]
     intensity = INTENSITY_DEFAULT
-    flash = 0.0  # chwilowy błysk wyładowań (szybko gaśnie)
+    flash = 0.0  # momentary discharge flash (decays quickly)
     halos = HaloPainter()
-    halo_strokes = []  # (kolor, punkty, rozmiar) zbierane w trakcie rysowania łuków
+    halo_strokes = []  # (color, points, size) collected while drawing arcs
     hud_font = pygame.font.SysFont("consolas,dejavusansmono,monospace", 15)
     show_hud = True
     running = True
@@ -487,7 +487,7 @@ def main():
                 if audio.levels[idx] > pulses[idx]:
                     pulses[idx] = audio.levels[idx]
 
-            # Siła efektu skaluje to, co widać; HUD pokazuje surowy poziom audio
+            # Intensity scales what you see; the HUD shows the raw audio level
             eff = [v * intensity for v in pulses]
             bass_pulse = eff[0]
             current_speed = SCROLL_SPEED + bass_pulse * 5.0
@@ -532,10 +532,10 @@ def main():
             for mote in dust:
                 mote.update(dt, current_speed)
 
-            # --- KROK 1: Czyste tło z mgłą na horyzoncie ---
+            # --- STEP 1: Clean background with horizon fog ---
             screen.blit(sky_bg, (0, 0))
 
-            # --- KROK 2: Nieskończona siatka z wygaszaniem w głąb (Z) i na boki (X) ---
+            # --- STEP 2: Endless grid fading into depth (Z) and to the sides (X) ---
             grid_boost = int(bass_pulse * 65)
             base_grid_col = (
                 min(255, GRID_COLOR[0] + grid_boost),
@@ -546,7 +546,7 @@ def main():
             cam_ix = int(round(camera.x))
             min_x, max_x = cam_ix - GRID_HALF_X, cam_ix + GRID_HALF_X
 
-            # Linie podłużne (w głąb Z)
+            # Longitudinal lines (into Z)
             z_slices = (GRID_Z_MIN, 7, 13, 20, 26, GRID_Z_MAX)
             for x in range(min_x, max_x + 1):
                 x_fade = max(0.0, 1.0 - (abs(x - camera.x) / GRID_HALF_X) ** 1.8)
@@ -563,7 +563,7 @@ def main():
                         if col[2] > 4:
                             pygame.draw.line(screen, col, p_start[:2], p_end[:2], 1)
 
-            # Linie poprzeczne (po X) podzielone na segmenty, żeby boki też rozpływały się w mgle
+            # Cross lines (along X) split into segments so the sides fade into fog too
             x_step = 4
             for z in range(GRID_Z_MIN, GRID_Z_MAX + 1):
                 z_pos = z - z_offset
@@ -585,11 +585,11 @@ def main():
                         if col[2] > 4:
                             pygame.draw.line(screen, col, p_start[:2], p_end[:2], 1)
 
-            # --- KROK 3: Odbicia sfer pod podłogą i plamy światła na tafli (BLEND_RGB_ADD) ---
+            # --- STEP 3: Orb reflections under the floor and light pools on it (BLEND_RGB_ADD) ---
             for orb in sorted(orbs, key=lambda o: o.z, reverse=True):
                 lvl = eff[orb.band_idx]
 
-                # Plama światła na podłodze bezpośrednio pod sferą
+                # Light pool on the floor right under the orb
                 floor_proj = camera.project(orb.x, 0, orb.z)
                 if floor_proj:
                     fx, fy, fscale = floor_proj
@@ -597,14 +597,14 @@ def main():
                     fh = fw * 0.30
                     blit_additive_scaled(screen, orb.sprite_pool, (fx, fy), fw, fh)
 
-                # Lustrzane odbicie sfery pod taflą (y -> -y)
+                # Mirror reflection of the orb under the floor (y -> -y)
                 ref_proj = camera.project(orb.x, -orb.y, orb.z)
                 if ref_proj:
                     rx, ry, rscale = ref_proj
                     size = rscale * (2.1 + lvl * 0.9)
                     blit_additive_scaled(screen, orb.sprite_ref, (rx, ry), size, size)
 
-            # --- KROK 4: Warstwa wyładowań (czysty powidok przez odejmowanie RGB) ---
+            # --- STEP 4: Discharge layer (clean trails via RGB subtraction) ---
             trail_surface.blit(decay_surface, (0, 0), special_flags=pygame.BLEND_RGB_SUB)
 
             flash = max(0.0, flash - dt * 9.0)
@@ -619,7 +619,7 @@ def main():
                 o1, o2 = orbs[i], orbs[j]
                 e1, e2 = eff[o1.band_idx], eff[o2.band_idx]
                 arc_energy = max(e1, e2)
-                # Migotanie: każdy łuk w każdej klatce ma trochę inną jasność, błysk rozjaśnia wszystkie
+                # Flicker: each arc gets a slightly different brightness every frame; a flash brightens all
                 flick = random.uniform(*ARC_FLICKER) + flash * 0.45
 
                 mixed_col = blend_colors(o1.base_color, o2.base_color, e1 + 0.15, e2 + 0.15)
@@ -636,13 +636,13 @@ def main():
                 n2_z = node2[1] - z_offset
 
                 jitter = 0.12 + arc_energy * 0.18
-                # Łuki pionowe (sfera -> siatka) + ich odbicia pod taflą
+                # Vertical arcs (orb -> grid) + their reflections under the floor
                 arc_a = draw_jagged_line_3d(trail_surface, camera, (o1.x, o1.y, o1.z), (node1[0], 0, n1_z),
                                             glow_col, core_col, thickness=thickness, segments=3, jitter=jitter)
                 draw_jagged_line_3d(trail_surface, camera, (o1.x, -o1.y, o1.z), (node1[0], 0, n1_z),
                                     ref_col, ref_col, thickness=1, segments=2, jitter=jitter * 0.6, branches=False)
 
-                # Wyładowanie pełzające po węzłach szachownicy
+                # Discharge crawling along the grid nodes
                 path = generate_grid_path(node1, node2, min_x + 2, max_x - 2)
                 pts_2d = []
                 grid_proj = []
@@ -667,12 +667,12 @@ def main():
                 for pts in (arc_a, grid_proj, arc_b):
                     halo_strokes.append((halo_col, pts, halo_size))
 
-            # Addytywne nałożenie warstwy piorunów na scenę
+            # Additively composite the bolt layer onto the scene
             screen.blit(trail_surface, (0, 0), special_flags=pygame.BLEND_RGB_ADD)
             for col, pts, size in halo_strokes:
                 halos.stroke(screen, col, pts, size)
 
-            # --- KROK 5: Pyłki w powietrzu (bez brudzenia nieba) ---
+            # --- STEP 5: Dust in the air (without dirtying the sky) ---
             for mote in dust:
                 proj = camera.project(mote.x, mote.y, mote.z)
                 if proj:
@@ -682,7 +682,7 @@ def main():
                     d = mscale * DUST_SIZE
                     blit_additive_scaled(screen, dust_sprites[level], (mx, my), d, d)
 
-            # --- KROK 6: Sfery (gładki radialny glow Gaussa + BLEND_RGB_ADD) ---
+            # --- STEP 6: Orbs (smooth radial Gaussian glow + BLEND_RGB_ADD) ---
             for orb in sorted(orbs, key=lambda o: o.z, reverse=True):
                 proj = camera.project(orb.x, orb.y, orb.z)
                 if proj:

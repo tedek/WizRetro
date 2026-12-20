@@ -1,14 +1,16 @@
 # WizRetro
 
-Retro wizualizacja muzyki w Pythonie (pygame). Trzy świecące kule reagują na bas, środek i górę pasma. Między nimi przeskakują wyładowania elektryczne po neonowej siatce 3D, która przesuwa się w głąb ekranu. Program słucha dźwięku, który właśnie gra w systemie (loopback), więc działa z każdym odtwarzaczem.
+*English · [Polski](README.pl.md)*
 
-## Wymagania
+A retro music visualizer in Python (pygame). Three glowing orbs react to the bass, mid and high bands. Electric discharges jump between them across a neon 3D grid that scrolls into the distance. It listens to whatever is playing on the system (loopback), so it works with any player.
 
-- Python 3.10 lub nowszy
+## Requirements
+
+- Python 3.10 or newer
 - `pygame`, `numpy`, `soundcard`
-- Windows (WASAPI) albo Linux z PulseAudio/PipeWire
+- Windows (WASAPI) or Linux with PulseAudio/PipeWire
 
-## Instalacja i uruchomienie
+## Install and run
 
 ### Windows
 
@@ -27,34 +29,34 @@ pip install pygame numpy soundcard
 python Wizualizacja.py
 ```
 
-Domyślnie program działa w **trybie lekkim**: renderuje w 960×540 i 30 FPS, a okno skaluje się do ekranu. Pełną jakość (1280×720, 60 FPS) włącza flaga:
+It runs in **light mode** by default: it renders at 960×540 and 30 FPS, and the window scales to your screen. For full quality (1280×720, 60 FPS), use:
 
 ```bash
-python Wizualizacja.py --pelny
+python Wizualizacja.py --full
 ```
 
-## Sterowanie
+## Controls
 
-| Klawisz | Działanie |
+| Key | Action |
 |---|---|
-| ↑ / ↓ | czułość na dźwięk (0,2–3,0) |
-| → / ← | siła efektu (0–2,0) |
-| 0 | reset czułości i siły do 0,6 |
-| Spacja, 1, 2, 3 | ręczny impuls (wszystkie / bas / środek / góra) |
-| H | pokaż lub ukryj HUD |
-| F11 | pełny ekran |
-| Esc | wyjście |
+| ↑ / ↓ | audio sensitivity (0.2–3.0) |
+| → / ← | effect intensity (0–2.0) |
+| 0 | reset sensitivity and intensity to 0.6 |
+| Space, 1, 2, 3 | manual pulse (all / bass / mid / high) |
+| H | show or hide the HUD |
+| F11 | fullscreen |
+| Esc | quit |
 
-Pozostałe parametry, takie jak kolory, pyłki, migotanie i poświata wyładowań, są opisane w stałych na początku pliku `Wizualizacja.py`.
+Other settings, such as colors, dust, and the flicker and glow of the discharges, are constants at the top of `Wizualizacja.py`.
 
-## Inspiracja i podziękowania
+## Inspiration and credits
 
-Wizualizacja jest inspirowana wtyczką **Spec'n'Hopp 1.1** do odtwarzacza Sonique, którą w 2000 roku napisał **Robert Wenzel (CoR)**. Poznaliśmy ją dzięki projektowi [Soniqueviewer](https://github.com/juanmv94/Soniqueviewer) autorstwa **juanmv94**, który pozwala uruchamiać dawne wtyczki Sonique bez samego odtwarzacza.
+WizRetro is inspired by **Spec'n'Hopp 1.1**, a visualization plugin for the Sonique media player written in 2000 by **Robert Wenzel (CoR)**. We came across it through [Soniqueviewer](https://github.com/juanmv94/Soniqueviewer) by **juanmv94**, which runs classic Sonique plugins without the player itself.
 
-WizRetro to niezależny kod napisany od zera w Pythonie. Nie zawiera kodu ani plików graficznych z oryginalnej wtyczki ani z Soniqueviewer. Wzięliśmy z nich tylko ogólny klimat. Dziękujemy autorom za inspirację.
+WizRetro is independent code written from scratch in Python. It contains no code or graphics from the original plugin or from Soniqueviewer, only the general mood. Thanks to both authors for the inspiration.
 
-Nazwa Sonique należy do jej właścicieli. Ten projekt nie jest z nimi powiązany.
+Sonique is a name owned by its respective owners. This project is not affiliated with them.
 
-## Licencja
+## License
 
-MIT — zobacz plik [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE).
