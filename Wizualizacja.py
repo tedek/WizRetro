@@ -439,7 +439,7 @@ def main():
     pygame.init()
     fullscreen = False
     screen = pygame.display.set_mode((WIDTH, HEIGHT), pygame.SCALED)
-    pygame.display.set_caption("Sonique Grid Discharge 3D - Additive Glow")
+    pygame.display.set_caption("WizRetro")
     clock = pygame.time.Clock()
 
     # 1. Czyste tło z gradientem horyzontu (zero brudnych artefaktów)
